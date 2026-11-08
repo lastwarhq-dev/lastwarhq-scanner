@@ -145,17 +145,16 @@ pub fn screen(state: &State, now: Duration) -> Screen {
         (None, Some(err)) => (Mark::Failed, format!("Mail: {err}")),
         (None, None) => (Mark::Pending, "Reading mail…".to_string()),
     };
-    // Canyon Storm sign-ups open on Saturday for the next week's battles, and only the
-    // battles' own week takes them.
-    let week = view.week();
+    // Canyon Storm sign-ups open on Saturday for the next week's battles. Once the game lists
+    // battles later than the sign-ups held, the panel has moved on to them.
+    let open = (Mark::Action, "Open the CS participants".to_string());
     let canyon = match (&view.cs_signups, view.cs_battle_week()) {
+        (Some(s), Some(battles)) if battles > s.week && view.cs_week_kept(battles) => open,
+        (Some(s), _) if Some(s.week) != view.week() => {
+            (Mark::Done, "In sync · next week's battles".to_string())
+        }
         (Some(_), _) => (Mark::Done, IN_SYNC.to_string()),
-        (None, Some(battles)) if Some(battles) == week => {
-            (Mark::Action, "Open the CS participants".to_string())
-        }
-        (None, Some(battles)) if week.is_some_and(|w| battles > w) => {
-            (Mark::Off, "For next week · open after Monday".to_string())
-        }
+        (None, Some(battles)) if view.cs_week_kept(battles) => open,
         (None, _) => (Mark::Off, "Not seen this week".to_string()),
     };
     let row = |label, (mark, text)| Row { label, mark, text };
@@ -419,6 +418,7 @@ mod tests {
     use super::*;
     use crate::game::battle::{Battle, Event};
     use crate::game::panel::Panel;
+    use crate::game::view::CsSignups;
     use crate::protocol::message::Message;
     use crate::protocol::sfs::Value;
 
@@ -590,7 +590,9 @@ mod tests {
             (row.mark, row.text.clone())
         };
 
-        // Saturday: sign-ups are open, but for next week.
+        let open = (Mark::Action, "Open the CS participants".to_string());
+
+        // Saturday: sign-ups are open for next week's battles.
         let now = Duration::from_secs(SATURDAY);
         let mut state = loaded(now);
         assert_eq!(
@@ -599,23 +601,41 @@ mod tests {
         );
         state.record(&Message::command_for_test(
             "quarantine.act.info",
-            info,
+            info.clone(),
             SATURDAY,
         ));
+        assert_eq!(cs_row(&state, now), open);
+        let battles = vs_day(Duration::from_secs(thursday)).0;
+        state.view.cs_signups = Some(CsSignups {
+            week: battles,
+            panel: empty_panel(now),
+        });
         assert_eq!(
             cs_row(&state, now),
-            (Mark::Off, "For next week · open after Monday".to_string())
+            (Mark::Done, "In sync · next week's battles".to_string())
         );
 
-        // Monday: the battles are this week's, and the participants are to be opened.
+        // Monday: the same sign-ups are this week's.
         let monday = Duration::from_secs(SATURDAY + 2 * 86_400);
         state.tick(monday);
-        assert_eq!(
-            cs_row(&state, monday),
-            (Mark::Action, "Open the CS participants".to_string())
-        );
-        state.view.cs_signups = Some(empty_panel(monday));
         assert_eq!(cs_row(&state, monday), (Mark::Done, "In sync".to_string()));
+
+        // The next Saturday the game lists the following week's battles: open the panel again.
+        let next_saturday = Duration::from_secs(SATURDAY + 7 * 86_400);
+        state.tick(next_saturday);
+        let next_info = Value::Object(vec![(
+            "battleTimes".into(),
+            Value::Array(vec![Value::Object(vec![(
+                "startTime".into(),
+                Value::Long((thursday + 7 * 86_400) as i64 * 1000),
+            )])]),
+        )]);
+        state.record(&Message::command_for_test(
+            "quarantine.act.info",
+            next_info,
+            SATURDAY + 7 * 86_400,
+        ));
+        assert_eq!(cs_row(&state, next_saturday), open);
     }
 
     #[test]

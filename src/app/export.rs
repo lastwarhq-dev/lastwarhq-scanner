@@ -16,6 +16,7 @@ use crate::game::panel::{
     CanyonParticipant, Entry, MAX_NAME, MAX_TAG, Member, Panel, Participant, VsScore, count,
     game_text, players_for_api,
 };
+use crate::game::view::CsSignups;
 use crate::game::week::{monday_days, vs_day};
 use crate::util::json::escape;
 use crate::util::time::utc_iso;
@@ -25,7 +26,9 @@ use crate::util::time::utc_iso;
 /// the account, which the roster already lists.
 /// 3: Canyon Storm sign-ups, `csSignups`.
 /// 4: Canyon Storm results, `csResults`.
-pub const SCHEMA_VERSION: u32 = 4;
+/// 5: `csSignups.week`, the week of the battles the sign-ups are for, which from Saturday is
+/// the next week.
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// The warzones the API takes.
 const WARZONES: std::ops::RangeInclusive<i64> = 1..=99_999;
@@ -51,9 +54,10 @@ pub struct Payload {
 
 /// The payload:
 ///
-/// `{"schemaVersion": 4, "week": "YYYY-MM-DD", "generated", "alliance": {...} | null,
+/// `{"schemaVersion": 5, "week": "YYYY-MM-DD", "generated", "alliance": {...} | null,
 ///   "roster": panel | null, "dsSignups": panel | null, "dsResults": {...} | null,
-///   "csSignups": panel | null, "csResults": {...} | null, "vs": [panel | null; 6]}`
+///   "csSignups": {"week", ...panel} | null, "csResults": {...} | null,
+///   "vs": [panel | null; 6]}`
 ///
 /// where a panel is `{"updated", "complete", "players": [...]}`.
 ///
@@ -65,7 +69,6 @@ pub fn payload(state: &mut State, now: Duration) -> Payload {
     let state = &*state;
     let now = state.game_clock(now);
     let (week, _) = vs_day(now);
-    let monday = Duration::from_secs(monday_days(week) * 86_400);
     let view = &state.view;
     let vs: Vec<String> = view
         .vs_days
@@ -78,11 +81,11 @@ pub fn payload(state: &mut State, now: Duration) -> Payload {
         panel_json(&view.roster, Member::to_json),
         panel_json(&view.ds_signups, Participant::to_json),
         results_json(state, view.ds_battles()),
-        panel_json(&view.cs_signups, CanyonParticipant::to_json),
+        cs_signups_json(view.cs_signups.as_ref()),
         results_json(state, view.cs_battles()),
         vs.join(",")
     );
-    let week = escape(&utc_iso(monday)[..10]);
+    let week = escape(&monday_date(week));
     Payload {
         json: format!(
             "{{\"schemaVersion\":{SCHEMA_VERSION},\"week\":{week},\"generated\":{},{content}}}",
@@ -97,6 +100,27 @@ fn panel_json<T: Entry>(panel: &Option<Panel<T>>, entry: impl Fn(&T) -> String) 
     panel
         .as_ref()
         .map_or_else(|| "null".into(), |p| p.to_json(entry))
+}
+
+/// The Monday (UTC date, `YYYY-MM-DD`) that starts VS week `week`.
+fn monday_date(week: u64) -> String {
+    utc_iso(Duration::from_secs(monday_days(week) * 86_400))[..10].to_string()
+}
+
+/// `{"week", "updated", "complete", "players": [...]}`: the Canyon Storm participants panel,
+/// with the Monday of its battles' week. From Saturday, when sign-ups open, that is the week
+/// after the payload's.
+fn cs_signups_json(signups: Option<&CsSignups>) -> String {
+    let Some(signups) = signups else {
+        return "null".into();
+    };
+    let panel = signups.panel.to_json(CanyonParticipant::to_json);
+    // The panel's object, opened with the week.
+    format!(
+        "{{\"week\":{},{}",
+        escape(&monday_date(signups.week)),
+        &panel[1..]
+    )
 }
 
 /// A VS ranking cut down to our alliance's players. The ranking lists both alliances; until
@@ -262,7 +286,7 @@ mod tests {
         let mut state = State::default();
         state.mail.loaded = Some(Duration::from_secs(SATURDAY));
         let v = payload(&mut state, SATURDAY);
-        assert_eq!(v.get("schemaVersion"), Some(&Json::Number(4.0)));
+        assert_eq!(v.get("schemaVersion"), Some(&Json::Number(5.0)));
         assert_eq!(v.get("week").and_then(Json::as_str), Some("2026-09-28"));
         assert_eq!(
             v.get("generated").and_then(Json::as_str),
@@ -332,19 +356,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cs_signups_carry_the_canyon_storm_panel() {
-        // Monday 02:00 UTC, the reset: the week's battles are on Thursday at 14:00 UTC.
-        let monday = SATURDAY + 2 * 86_400 - 8 * 3600;
-        let thursday = monday + 3 * 86_400 + 12 * 3600;
-        let mut state = State::default();
-        state.record(&roster(monday + 60));
+    /// Records the Canyon Storm participants panel at `secs`, for battles at `thursday`
+    /// (Thursday 14:00 UTC), with one player.
+    fn canyon_panel(state: &mut State, secs: u64, thursday: u64) {
         let slot = object(vec![("startTime", Value::Long(thursday as i64 * 1000))]);
         let info = object(vec![("battleTimes", Value::Array(vec![slot]))]);
         state.record(&Message::command_for_test(
             "quarantine.act.info",
             info,
-            monday + 60,
+            secs,
         ));
         let player = object(vec![
             ("uid", Value::Str("1".into())),
@@ -361,9 +381,23 @@ mod tests {
         state.record(&Message::command_for_test(
             "quarantine.act.player.list",
             users,
-            monday + 60,
+            secs,
         ));
+    }
+
+    #[test]
+    fn cs_signups_carry_the_canyon_storm_panel() {
+        // Monday 02:00 UTC, the reset: the week's battles are on Thursday at 14:00 UTC.
+        let monday = SATURDAY + 2 * 86_400 - 8 * 3600;
+        let thursday = monday + 3 * 86_400 + 12 * 3600;
+        let mut state = State::default();
+        state.record(&roster(monday + 60));
+        canyon_panel(&mut state, monday + 60, thursday);
         let v = payload(&mut state, monday + 60);
+        assert_eq!(
+            field(&v, "csSignups", "week").as_deref(),
+            Some("2026-10-05")
+        );
         assert_eq!(
             field(&v, "csSignups", "updated").as_deref(),
             Some("2026-10-05T02:01:00Z")
@@ -376,6 +410,34 @@ mod tests {
                 )
                 .unwrap()
             )
+        );
+    }
+
+    #[test]
+    fn cs_signups_from_saturday_are_for_next_weeks_battles() {
+        // Saturday 2026-10-03: sign-ups are open for the battles on Thursday 2026-10-08.
+        let thursday = SATURDAY + 5 * 86_400 + 4 * 3600;
+        let mut state = State::default();
+        state.record(&roster(SATURDAY));
+        canyon_panel(&mut state, SATURDAY, thursday);
+        let v = payload(&mut state, SATURDAY);
+        assert_eq!(v.get("week").and_then(Json::as_str), Some("2026-09-28"));
+        assert_eq!(
+            field(&v, "csSignups", "week").as_deref(),
+            Some("2026-10-05")
+        );
+
+        // After the reset, the same list is for the payload's own week.
+        let monday = SATURDAY + 2 * 86_400 - 8 * 3600;
+        let v = payload(&mut state, monday + 60);
+        assert_eq!(v.get("week").and_then(Json::as_str), Some("2026-10-05"));
+        assert_eq!(
+            field(&v, "csSignups", "week").as_deref(),
+            Some("2026-10-05")
+        );
+        assert_eq!(
+            field(&v, "csSignups", "updated").as_deref(),
+            Some("2026-10-03T10:00:00Z")
         );
     }
 

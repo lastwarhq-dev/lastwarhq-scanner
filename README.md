@@ -46,7 +46,7 @@ install.
 |---|---|
 | Ranks, power, kills | the **alliance member list** |
 | Hero power, Desert Storm time slots and teams | the **Desert Storm participants** panel |
-| Canyon Storm time slots, team requests and teams | the **Canyon Storm participants** panel, from Monday |
+| Canyon Storm time slots, team requests and teams | the **Canyon Storm participants** panel |
 | VS scores | the **VS duel** panel, and each **day tab** you want |
 | Desert Storm and Canyon Storm results | nothing: the tool reads them from the game's mail (see below) |
 
@@ -64,7 +64,7 @@ Only one copy of the tool runs at a time.
 | Alliance | The account's alliance, as `[ABBR] Name`. Click the row to copy the alliance ID. The member list names the alliance only by id; the name comes with the identified account's profile or the Desert Storm participants panel, and until then the row shows the id. Until either has arrived, **Open the member list**. |
 | Roster | **In sync** once the alliance member list has been loaded; until then, **Open the member list**. |
 | DS sign-ups | **In sync** once the Desert Storm participants panel has been loaded; until then, **Open the DS participants**. From Saturday 02:00 UTC to the Monday reset, **Closed until Monday** (grey): see [Desert Storm sign-ups](#desert-storm-sign-ups). |
-| CS sign-ups | **In sync** once this week's Canyon Storm participants panel has been loaded. **Open the CS participants** once the game has shown that this week has Canyon Storm battles. **For next week · open after Monday** (grey) when the sign-ups the game shows are for next week's battles; **Not seen this week** (grey) when the game hasn't shown any. See [Canyon Storm sign-ups](#canyon-storm-sign-ups). |
+| CS sign-ups | **In sync** once the Canyon Storm participants panel has been loaded for the battles the game lists; from Saturday, **In sync · next week's battles**. **Open the CS participants** when the game lists battles this week or next that haven't been loaded, including on Saturday when sign-ups for next week open. **Not seen this week** (grey) when the game hasn't shown any. See [Canyon Storm sign-ups](#canyon-storm-sign-ups). |
 | Storm results | Desert Storm and Canyon Storm results. **In sync** once the mail has been read. **Open the member list** while battles were found but the alliance isn't known yet. Red: why the mail couldn't be read; after an earlier good read, **Stale · mail: …**: the earlier results are kept, but may be out of date. |
 | Secret tasks | The server last viewed on the world map, whether it is shiny today, tomorrow or in 2 days (once you have entered its map), and how many shiny secret tasks can be looted there or are still in progress. Amber: a shiny day with no shiny task found yet, or your own server, which you shouldn't loot. Click the row to open the map: see [Secret tasks](#secret-tasks). It doesn't count towards the headline. |
 | Trucks | The server last viewed on the world map, and how many reindeer and UR trucks have been seen there that can still be raided, leaving out your alliance's. Click the row to open the map: see [Trucks](#trucks). It doesn't count towards the headline. |
@@ -225,13 +225,13 @@ Canyon Storm sign-ups run from Saturday to the end of Monday, server time (Tuesd
 for battles on the following Thursday: 14:00 and Friday 01:00 UTC (12:00 and 23:00 server
 time). So sign-ups open before the Monday 02:00 UTC weekly reset, for the next week's battles.
 
-The tool keeps the participants panel only when the battles the game lists with it fall in
-the current VS week:
+The tool keeps the participants panel with the week of the battles the game lists with it,
+and sends that week as `csSignups.week`:
 
-- A panel opened on Saturday or Sunday is for next week's battles and is ignored. Open it
-  again from Monday 02:00 UTC.
-- From Saturday, the panel shows the next week's sign-up, which is ignored too. The week's
-  last list is kept until the Monday reset.
+- From Saturday, the panel is the sign-up for next week's battles. It is sent straight away,
+  with next week as its `week`, while the payload's own `week` is still the current one.
+- At the Monday reset those sign-ups become the new week's, and they stay until a newer list
+  replaces them or their battles' week has passed.
 - In a week without Canyon Storm battles, nothing is kept, and `csSignups` is `null`.
 
 ### Desert Storm and Canyon Storm results (mail)
@@ -311,7 +311,7 @@ only from `alliance`, so the other sections carry just what their panel adds.
 
 ```json
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "week": "2026-09-28",
   "generated": "2026-10-04T12:00:00Z",
   "alliance": { "id": "…", "name": "…", "abbr": "…", "warzone": 901, "updated": "…Z" },
@@ -328,7 +328,7 @@ only from `alliance`, so the other sections carry just what their panel adds.
     "battles": [{ "time": "…Z", "won": false, "complete": true, "players": [{ "uid": "…", "score": 5000000 }] }]
   },
   "csSignups": {
-    "updated": "…Z", "complete": true,
+    "week": "2026-10-05", "updated": "…Z", "complete": true,
     "players": [{ "uid": "…", "heroPower": 140000000, "chooseTimeList": [1], "apply": 2, "group": 0, "state": 0 }]
   },
   "csResults": {
@@ -355,7 +355,7 @@ only from `alliance`, so the other sections carry just what their panel adds.
 | `roster` | The alliance member list. `rank` is 1–5 (R5 highest). Kept across the weekly reset. |
 | `dsSignups` | The Desert Storm participants panel, without the name and power the roster gives. `heroPower` is "Total Hero Power". `chooseTimeList`: time slots picked, in the order clicked (`1` = 11:00 UTC, `2` = 20:00 UTC, `3` = 01:00 UTC). `group`: team assigned, `1` = Team A, `2` = Team B, `0` = none. `state`: role within the team, `1` = main (20 per team), `2` = sub (10 per team), `0` = not in a team. `group` and `state` are `null` for any other value. `null` from Saturday 02:00 UTC to the Monday reset. |
 | `dsResults` | This week's battles from the result mails: when each ended, whether it was won, and each player's score. `complete: false` means a player entry in the mail couldn't be read. `null` until the mail has been read and the alliance is known. |
-| `csSignups` | The Canyon Storm participants panel for this week's battles, in the `dsSignups` shape plus `apply`. `chooseTimeList`: battle slots the player is available for, in the order picked (`1` = Thursday 14:00 UTC, `2` = Friday 01:00 UTC). `apply`: the team the player asked for with "Request to battle", `1` = Team A, `2` = Team B, `null` if they haven't asked. `group` and `state` as in `dsSignups`. `null` until this week's panel has been opened, and in weeks without Canyon Storm; see [Canyon Storm sign-ups](#canyon-storm-sign-ups). |
+| `csSignups` | The Canyon Storm participants panel, in the `dsSignups` shape plus `week` and `apply`. `week`: Monday (UTC date) of the week of the battles the sign-ups are for, which from Saturday is the week after the payload's. `chooseTimeList`: battle slots the player is available for, in the order picked (`1` = Thursday 14:00 UTC, `2` = Friday 01:00 UTC). `apply`: the team the player asked for with "Request to battle", `1` = Team A, `2` = Team B, `null` if they haven't asked. `group` and `state` as in `dsSignups`. `null` until the panel has been opened for this week's or, from Saturday, next week's battles, and in weeks without Canyon Storm; see [Canyon Storm sign-ups](#canyon-storm-sign-ups). |
 | `csResults` | This week's Canyon Storm battles, in the `dsResults` shape: one per team and battle. `players` lists only our alliance's players, though the mail can list another alliance fighting on our side. `null` until the mail has been read and the alliance is known. |
 | `vs` | Monday to Saturday: each completed day's VS ranking, `null` until that day's tab has been opened. The ranking lists both alliances; only our alliance's players are sent, so `players` is empty until the alliance is known. `complete` is `false` if any row of the ranking couldn't be read, or had no alliance (it might be one of ours). |
 
@@ -366,7 +366,8 @@ Unknown values are `null`. Sections cleared at the weekly reset (`dsSignups`, `d
 
 VS days end at **02:00 UTC** (midnight server time), and the week rolls over on Monday at
 02:00 UTC. At the rollover, the tool clears that week's data: VS rankings, and Desert Storm
-and Canyon Storm results and sign-ups. The roster stays. This happens even if the game is
+and Canyon Storm results and sign-ups. Canyon Storm sign-ups taken since Saturday are for the
+new week's battles, so they stay. The roster stays. This happens even if the game is
 closed. The payload is built after checking for the rollover, game messages from the week
 that has ended are ignored, and mail read in a new week ignores last week's battles, so the
 data never mixes two weeks.
@@ -751,8 +752,8 @@ known, member lists from other alliances are ignored.
 - Today's VS ranking is skipped until the day ends.
 - From Saturday, the participants panel lists the alliance with empty `chooseTimeList` and no
   other sign-up fields; see [Desert Storm sign-ups](#desert-storm-sign-ups).
-- A Canyon Storm participants panel is kept only for the current week's battles; see
-  [Canyon Storm sign-ups](#canyon-storm-sign-ups).
+- A Canyon Storm participants panel is kept with the week of its battles: this week's, or
+  from Saturday, next week's; see [Canyon Storm sign-ups](#canyon-storm-sign-ups).
 
 ### World map: secret tasks
 

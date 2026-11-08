@@ -7,14 +7,14 @@
 //!
 //! | Change | Cleared |
 //! |---|---|
-//! | VS week | VS rankings, Desert Storm sign-ups and battles, Canyon Storm sign-ups and battles |
-//! | Alliance | the above, the member list, and the week of the Canyon Storm battles |
+//! | VS week | VS rankings, Desert Storm sign-ups and battles, Canyon Storm battles |
+//! | Alliance | the above, the member list, Canyon Storm sign-ups and battle week |
 //! | Account | everything, including the account itself |
 //!
 //! Desert Storm sign-ups are also cleared, and new ones ignored, from Saturday until the
 //! weekly reset (see [`ds_signups_open`]). Canyon Storm sign-ups open on Saturday for the next
-//! week's battles, so a participants panel is kept only when the battles the game last listed
-//! fall in the view's week.
+//! week's battles, so a participants panel is kept with the week of the battles the game last
+//! listed, when that is the view's week or the next.
 
 use std::time::Duration;
 
@@ -42,11 +42,19 @@ pub struct View {
     pub vs_days: [Option<Panel<VsScore>>; 6],
     /// This week's Desert Storm and Canyon Storm battles, from the last mail load.
     battles: Vec<Battle>,
-    /// The Canyon Storm participants panel, for the battles in the view's week.
-    pub cs_signups: Option<Panel<CanyonParticipant>>,
+    /// The Canyon Storm participants panel, for the battles in the view's week or the next.
+    pub cs_signups: Option<CsSignups>,
     /// The VS week of the Canyon Storm battles the game last listed (`quarantine.act.info`).
     /// Kept across the weekly reset: sign-ups open before it, for the next week's battles.
     cs_battle_week: Option<u64>,
+}
+
+/// The Canyon Storm participants panel, with the week of the battles it is for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CsSignups {
+    /// VS week of the battles: the view's week, or from Saturday, the next.
+    pub week: u64,
+    pub panel: Panel<CanyonParticipant>,
 }
 
 /// What [`View::clear`] drops; each scope includes the ones before it.
@@ -117,13 +125,13 @@ impl View {
                 _ => changed,
             },
             "quarantine.act.player.list" => {
-                // From Saturday the panel is the next week's sign-up; this week's stays.
-                if self.cs_battle_week != self.vs_week {
+                // From Saturday the panel is the sign-up for the next week's battles.
+                let Some(week) = self.cs_battle_week.filter(|&w| self.cs_week_kept(w)) else {
                     return changed;
-                }
+                };
                 match read_list(data, "users", canyon_participant, time) {
-                    Some(list) => {
-                        self.cs_signups = Some(list);
+                    Some(panel) => {
+                        self.cs_signups = Some(CsSignups { week, panel });
                         true
                     }
                     None => changed,
@@ -136,6 +144,25 @@ impl View {
     /// The VS week of the Canyon Storm battles the game last listed, if it has listed any.
     pub fn cs_battle_week(&self) -> Option<u64> {
         self.cs_battle_week
+    }
+
+    /// Whether Canyon Storm sign-ups for the battles of VS week `week` are kept: this week's,
+    /// and from Saturday, when sign-ups open, the next week's.
+    pub fn cs_week_kept(&self, week: u64) -> bool {
+        self.vs_week.is_some_and(|w| week == w || week == w + 1)
+    }
+
+    /// Drops Canyon Storm sign-ups whose battles' week is no longer kept. Returns whether it
+    /// did.
+    fn drop_stale_cs_signups(&mut self) -> bool {
+        let stale = self
+            .cs_signups
+            .as_ref()
+            .is_some_and(|s| !self.cs_week_kept(s.week));
+        if stale {
+            self.cs_signups = None;
+        }
+        stale
     }
 
     /// The VS week the view holds data for.
@@ -184,13 +211,15 @@ impl View {
             };
             return;
         }
+        // Canyon Storm sign-ups can be for the new week's battles; the reset drops them only
+        // once their week has passed (see `roll_vs_week`).
         self.battles.clear();
         self.ds_signups = None;
-        self.cs_signups = None;
         self.vs_days = Default::default();
         if let Scope::Alliance = scope {
             self.roster_alliance = None;
             self.roster = None;
+            self.cs_signups = None;
             self.cs_battle_week = None;
         }
     }
@@ -259,7 +288,7 @@ impl View {
             shift(&mut signups.time);
         }
         if let Some(signups) = &mut self.cs_signups {
-            shift(&mut signups.time);
+            shift(&mut signups.panel.time);
         }
         for day in self.vs_days.iter_mut().flatten() {
             shift(&mut day.time);
@@ -279,8 +308,8 @@ impl View {
     /// already rolled into a week the server hasn't reached, the view goes back to the
     /// server's week, so its messages aren't taken as late: what was recorded meanwhile belongs
     /// to that week after all, but the mail's battles were picked for the wrong one and go
-    /// until the next read, and so do Canyon Storm sign-ups, kept for that week's battles.
-    /// Otherwise this is the usual reset.
+    /// until the next read. Canyon Storm sign-ups taken meanwhile are for the server's next
+    /// week at the latest, so they stay. Otherwise this is the usual reset.
     ///
     /// A VS day's ranking is taken only once the day is over, judged by this PC's clock until
     /// now. A ranking whose corrected time shows its day was still on is dropped, to be
@@ -292,7 +321,7 @@ impl View {
             Some(ahead) if ahead > week => {
                 self.vs_week = Some(week);
                 self.battles.clear();
-                self.cs_signups = None;
+                self.drop_stale_cs_signups();
                 true
             }
             _ => self.roll_vs_week(now),
@@ -316,9 +345,11 @@ impl View {
     }
 
     /// Clears everything that belongs to one VS week once `time` falls in a later week: VS
-    /// rankings, and Desert Storm and Canyon Storm sign-ups and battles. The member list stays.
-    /// Also clears the Desert Storm sign-ups from Saturday on. Called for every message and, from the window's clock, every
-    /// second, so both happen even while the game is closed. Returns whether anything changed.
+    /// rankings, Desert Storm sign-ups and battles, Canyon Storm battles, and Canyon Storm
+    /// sign-ups for battles before the new week. The member list stays. Also clears the Desert
+    /// Storm sign-ups from Saturday on. Called for every message and, from the window's clock,
+    /// every second, so both happen even while the game is closed. Returns whether anything
+    /// changed.
     pub fn roll_vs_week(&mut self, time: Duration) -> bool {
         let (week, _) = vs_day(time);
         // A time from an earlier week (a message captured before the reset but handled after
@@ -331,8 +362,9 @@ impl View {
             self.clear(Scope::Week);
         }
         self.vs_week = Some(week);
+        let stale = self.drop_stale_cs_signups();
         let closed = !ds_signups_open(time) && self.ds_signups.take().is_some();
-        new_week || closed
+        new_week || stale || closed
     }
 
     /// Replaces the battles with those from the view's VS week, after running the weekly reset
@@ -1186,8 +1218,9 @@ mod tests {
     }
 
     #[test]
-    fn canyon_storm_signups_are_kept_for_this_weeks_battles() {
+    fn canyon_storm_signups_are_kept_with_the_week_of_their_battles() {
         let mut view = view_with_ann();
+        let week = |secs: u64| vs_day(Duration::from_secs(secs)).0;
         // Saturday: sign-ups open for the battles of the week starting on Monday.
         let saturday = SATURDAY + 3600;
         assert!(view.apply(&message(
@@ -1195,29 +1228,18 @@ mod tests {
             canyon_info(MONDAY),
             saturday
         )));
-        assert_eq!(
-            view.cs_battle_week(),
-            Some(vs_day(Duration::from_secs(MONDAY)).0)
-        );
-        view.apply(&message(
-            "quarantine.act.player.list",
-            canyon_players(),
-            saturday,
-        ));
-        assert_eq!(view.cs_signups, None, "next week's battles");
-
-        // After the reset, the same battles are this week's.
-        let monday = MONDAY + 3600;
+        assert_eq!(view.cs_battle_week(), Some(week(MONDAY)));
         assert!(view.apply(&message(
             "quarantine.act.player.list",
             canyon_players(),
-            monday
+            saturday
         )));
         let signups = view.cs_signups.as_ref().unwrap();
-        assert_eq!(signups.time, Duration::from_secs(monday));
-        assert!(signups.complete);
+        assert_eq!(signups.week, week(MONDAY), "next week's battles");
+        assert_eq!(signups.panel.time, Duration::from_secs(saturday));
+        assert!(signups.panel.complete);
         assert_eq!(
-            signups.entries,
+            signups.panel.entries,
             [
                 CanyonParticipant {
                     uid: "1".into(),
@@ -1237,8 +1259,21 @@ mod tests {
             ]
         );
 
-        // The next Saturday the panel moves on to the following week: this week's list stays
-        // until the reset.
+        // The reset makes them this week's: they stay, and a newer list replaces them.
+        assert!(view.roll_vs_week(Duration::from_secs(MONDAY)));
+        assert_eq!(view.cs_signups.as_ref().map(|s| s.week), Some(week(MONDAY)));
+        let monday = MONDAY + 3600;
+        view.apply(&message(
+            "quarantine.act.player.list",
+            canyon_players(),
+            monday,
+        ));
+        assert_eq!(
+            view.cs_signups.as_ref().unwrap().panel.time,
+            Duration::from_secs(monday)
+        );
+
+        // The next Saturday the panel moves on to the following week's battles.
         let next_saturday = SATURDAY + 7 * DAY + 3600;
         view.apply(&message(
             "quarantine.act.info",
@@ -1251,10 +1286,14 @@ mod tests {
             next_saturday,
         ));
         assert_eq!(
-            view.cs_signups.as_ref().unwrap().time,
-            Duration::from_secs(monday)
+            view.cs_signups.as_ref().map(|s| s.week),
+            Some(week(MONDAY + 7 * DAY))
         );
-        assert!(view.roll_vs_week(Duration::from_secs(MONDAY + 7 * DAY)));
+
+        // Without a newer list, sign-ups go once their battles' week has passed.
+        view.roll_vs_week(Duration::from_secs(MONDAY + 7 * DAY));
+        assert!(view.cs_signups.is_some());
+        assert!(view.roll_vs_week(Duration::from_secs(MONDAY + 14 * DAY)));
         assert_eq!(view.cs_signups, None);
     }
 
