@@ -18,6 +18,7 @@ use crate::auth;
 use crate::ui::dock;
 use crate::ui::log;
 use crate::ui::paint::{self, ButtonState, HANDLE, Painter, RECT};
+use crate::ui::season_window;
 use crate::ui::status::{Mark, Screen, screen};
 use crate::ui::tasks_window;
 use crate::ui::trucks_window;
@@ -171,6 +172,7 @@ const BS_OWNERDRAW: u32 = 0xB;
 const WINDOW_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 
 const WM_DESTROY: u32 = 0x0002;
+const WM_MOVE: u32 = 0x0003;
 const WM_PAINT: u32 = 0x000F;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_DRAWITEM: u32 = 0x002B;
@@ -209,6 +211,8 @@ const ALLIANCE_ROW: usize = 1;
 const TASKS_ROW: usize = 6;
 /// The card row that opens the trucks map when clicked.
 const TRUCKS_ROW: usize = 7;
+/// The card row that lists the season group's servers when clicked.
+const SEASON_ROW: usize = 8;
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 0x0002;
 
@@ -525,7 +529,7 @@ fn clickable_row(x: i32, y: i32) -> Option<usize> {
     let clickable = match row {
         SIGN_IN_ROW => !auth::busy(&s.auth),
         ALLIANCE_ROW => s.view.alliance_id().is_some(),
-        TASKS_ROW | TRUCKS_ROW => true,
+        TASKS_ROW | TRUCKS_ROW | SEASON_ROW => true,
         _ => false,
     };
     clickable.then_some(row)
@@ -696,6 +700,7 @@ fn handle_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
             refresh();
             dock::follow();
         }
+        WM_MOVE => season_window::pin(),
         WM_PAINT => {
             paint_window(hwnd);
             return 0;
@@ -710,6 +715,7 @@ fn handle_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
                 Some(ALLIANCE_ROW) => copy_alliance_id(),
                 Some(TASKS_ROW) => tasks_window::open(),
                 Some(TRUCKS_ROW) => trucks_window::open(),
+                Some(SEASON_ROW) => season_window::open(),
                 _ if on_debug_link(x, y) => log::open(),
                 _ => {}
             }

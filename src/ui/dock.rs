@@ -3,6 +3,9 @@
 //! trucks map below the tasks map while that is open. They move when the game window moves or
 //! resizes, minimise and restore with it, and come forward with it.
 //!
+//! The season window is pinned under the status window instead, and moves with it, game or no
+//! game ([`pin_under`]); the graph window only starts in the middle of the screen ([`centre`]).
+//!
 //! Only the game window is looked at, never the game process: the window is found by its class
 //! and title, its frame read from the window manager, and its moves come as out-of-context
 //! window events (`SetWinEventHook`), which load nothing into the game. A window moved by hand
@@ -131,6 +134,76 @@ pub fn place(game: RECT, side: Side, width: i32, grip: i32, screens: &[RECT]) ->
         })
         .min_by_key(|(nx, ny)| (nx - x).abs() + (ny - y).abs())
         .unwrap_or((x, y))
+}
+
+/// Where a window whose visible frame is `width` by `height` goes under `main` (the status
+/// window's visible frame), left edges aligned, as the top-left corner of its frame.
+///
+/// If it doesn't fit under `main` on the screen, it moves up just enough to be seen whole, over
+/// the bottom of `main`. With no screen that would take it, it stays right under.
+fn under(main: RECT, width: i32, height: i32, screens: &[RECT]) -> (i32, i32) {
+    let (x, y) = (main.left, main.bottom);
+    let on = |s: &&RECT| (x + width).min(s.right) - x.max(s.left) >= MIN_VISIBLE.min(width);
+    let y = screens
+        .iter()
+        .filter(on)
+        .filter(|s| s.bottom - s.top >= height && y >= s.top)
+        .map(|s| y.min(s.bottom - height))
+        .max()
+        .unwrap_or(y);
+    (x, y)
+}
+
+/// Moves `window` under `main`, both windows of this thread's. Does nothing while `main` is
+/// minimised.
+pub(super) fn pin_under(window: HWND, main: HWND) {
+    // SAFETY: the caller passes windows of this thread's; the out-parameters are valid.
+    unsafe {
+        let mut outer = RECT::default();
+        if IsIconic(main) != 0 || GetWindowRect(window, &mut outer) == 0 {
+            return;
+        }
+        let Some(main) = frame(main) else {
+            return;
+        };
+        let visible = frame(window).unwrap_or(outer);
+        let (width, height) = (visible.right - visible.left, visible.bottom - visible.top);
+        let (x, y) = under(main, width, height, &screens());
+        move_to(window, outer, visible, x, y);
+    }
+}
+
+/// Moves `window` to the middle of the screen the status window is on. Both are windows of
+/// this thread's.
+pub(super) fn centre(window: HWND) {
+    // SAFETY: windows of this thread's; the out-parameters are valid.
+    unsafe {
+        let mut outer = RECT::default();
+        if GetWindowRect(window, &mut outer) == 0 {
+            return;
+        }
+        let screens = screens();
+        let middle = window::handle()
+            .and_then(|main| frame(main))
+            .map(|f| ((f.left + f.right) / 2, (f.top + f.bottom) / 2));
+        let holds = |s: &&RECT| {
+            middle.is_some_and(|(x, y)| {
+                (s.left..s.right).contains(&x) && (s.top..s.bottom).contains(&y)
+            })
+        };
+        let Some(screen) = screens.iter().find(holds).or(screens.first()) else {
+            return;
+        };
+        let (x, y) = middle_of(*screen, outer.right - outer.left, outer.bottom - outer.top);
+        move_to(window, outer, outer, x, y);
+    }
+}
+
+/// Where a window `width` by `height` is in the middle of `screen`, with its title bar on it.
+fn middle_of(screen: RECT, width: i32, height: i32) -> (i32, i32) {
+    let x = screen.left + (screen.right - screen.left - width) / 2;
+    let y = screen.top + (screen.bottom - screen.top - height) / 2;
+    (x.max(screen.left), y.max(screen.top))
 }
 
 /// The game window being followed, and the window events asked for on its process.
@@ -312,7 +385,18 @@ unsafe fn dock(window: HWND, side: Side, game: RECT, screens: &[RECT]) {
         let width = visible.right - visible.left;
         let grip = (client.y - visible.top).max(0);
         let (x, y) = place(game, side, width, grip, screens);
-        // The window's position includes its invisible borders.
+        move_to(window, outer, visible, x, y);
+    }
+}
+
+/// Moves `window` so that its visible frame, now `visible`, has its corner at (x, y). Its
+/// position, now `outer`, includes its invisible borders.
+///
+/// # Safety
+/// `window` must be a window of this thread's.
+unsafe fn move_to(window: HWND, outer: RECT, visible: RECT, x: i32, y: i32) {
+    // SAFETY: the caller passes a window of this thread's.
+    unsafe {
         SetWindowPos(
             window,
             std::ptr::null_mut(),
@@ -432,6 +516,34 @@ mod tests {
             right,
             bottom,
         }
+    }
+
+    #[test]
+    fn the_season_window_goes_under_the_status_window() {
+        let one = [rect(0, 0, 2560, 1392)];
+        let main = rect(100, 40, 640, 860);
+        assert_eq!(under(main, 540, 330, &one), (100, 860));
+        // Too low on the screen: up until its bottom is on it.
+        let low = rect(100, 400, 640, 1220);
+        assert_eq!(under(low, 540, 330, &one), (100, 1062));
+        // Hanging off the side, it stays aligned.
+        let left = rect(-300, 400, 240, 1220);
+        assert_eq!(under(left, 540, 330, &one), (-300, 1062));
+        // A screen below takes it, straddling none.
+        let stacked = [rect(0, 0, 1920, 1000), rect(0, 1000, 1920, 2000)];
+        assert_eq!(
+            under(rect(0, 200, 540, 1020), 540, 330, &stacked),
+            (0, 1020)
+        );
+        assert_eq!(under(main, 540, 330, &[]), (100, 860));
+    }
+
+    #[test]
+    fn the_graph_starts_in_the_middle_of_the_screen() {
+        let screen = rect(1920, 0, 3840, 1040);
+        assert_eq!(middle_of(screen, 920, 540), (2420, 250));
+        // Larger than the screen: its title bar stays on it.
+        assert_eq!(middle_of(screen, 2000, 1200), (1920, 0));
     }
 
     /// Three screens side by side, each with a 48-pixel taskbar.

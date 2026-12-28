@@ -6,6 +6,8 @@ use crate::app::debug::DebugLog;
 use crate::app::export::Seen;
 use crate::auth::api::SyncReply;
 use crate::game::battle::Battle;
+use crate::game::rankings::Rankings;
+use crate::game::season::Season;
 use crate::game::tasks::World;
 use crate::game::trucks::Trucks;
 use crate::game::view::View;
@@ -27,6 +29,10 @@ pub struct State {
     pub world: World,
     /// The UR and reindeer trucks seen on the world map.
     pub trucks: Trucks,
+    /// The servers in the season group.
+    pub season: Season,
+    /// The hero power rankings seen, per server.
+    pub rankings: Rankings,
 }
 
 /// Uploads to LastWarHQ, for the view's alliance. Cleared by every sign-in and sign-out, and
@@ -195,11 +201,17 @@ impl State {
         let time = self.game_clock(message.time);
         let before = self.identity();
         self.view.apply_at(message, time);
+        // Another account can be on a server in another season group.
+        if before.account.is_some() && before.account != self.identity().account {
+            self.season = Season::default();
+        }
         if let (Some(command), Some(data)) = (message.command(), message.data()) {
             self.world
                 .set_account(self.view.account().map(|a| a.uid.as_str()));
             self.world.apply(command, data, time);
             self.trucks.apply(command, data, time);
+            self.season.apply(command, data);
+            self.rankings.apply(command, data, time);
         }
         // Leaving an alliance (also by switching account) restarts the sync for the next one.
         if before.alliance.is_some() && before.alliance != self.identity().alliance {
@@ -435,6 +447,23 @@ mod tests {
         assert!(!state.record(&mail_to("7", SATURDAY + 30)));
         assert!(state.record(&mail_to("8", SATURDAY + 60)));
         assert_eq!(state.mail.loaded, None);
+    }
+
+    #[test]
+    fn switching_account_forgets_the_season_group() {
+        use crate::game::season::{OVERVIEW, tests::overview};
+        let mut state = State::default();
+        let mail_to = |uid: &str, secs| {
+            let data = obj(vec![("toUser", Value::Str(uid.into()))]);
+            Message::command_for_test("push.mail", data, secs)
+        };
+        // Seen before the account is known: learning it keeps the group.
+        let season = overview(&[("901", None), ("902", None)]);
+        state.record(&Message::command_for_test(OVERVIEW, season, SATURDAY));
+        state.record(&mail_to("7", SATURDAY + 1));
+        assert_eq!(state.season.servers().len(), 2);
+        state.record(&mail_to("8", SATURDAY + 2));
+        assert!(state.season.servers().is_empty());
     }
 
     #[test]

@@ -7,6 +7,9 @@ use std::ffi::c_void;
 
 use crate::game::tasks::{CELL, Rarity};
 use crate::game::trucks::Kind;
+use crate::ui::graph::{GraphLine, GraphScreen};
+use crate::ui::ranking::{MAX_PLAYERS, RankingScreen};
+use crate::ui::season::{MAX_SERVERS, SeasonScreen};
 use crate::ui::status::{DAY_NAMES, Day, Mark, Screen};
 use crate::ui::tasks::{MAX_LINES, ScannedRun, TasksScreen, line_name};
 use crate::ui::trucks::{POWER_MAX, POWER_STEP, TrucksScreen, kind_name, power_label, power_text};
@@ -150,8 +153,8 @@ const MARGIN: f32 = 16.0;
 const HEADER_Y: f32 = 22.0;
 const BADGE: f32 = 68.0;
 const CARD_Y: f32 = 114.0;
-const ROWS: f32 = 8.0;
-const ROW_H: f32 = 54.0;
+const ROWS: f32 = 9.0;
+const ROW_H: f32 = 48.0;
 const VS_Y: f32 = CARD_Y + ROWS * ROW_H + 24.0;
 const TILES_Y: f32 = VS_Y + 34.0;
 const TILE_H: f32 = 84.0;
@@ -172,6 +175,40 @@ const MAP_SIDE: f32 = 400.0;
 const SUMMARY_Y: f32 = MAP_Y + MAP_SIDE + 10.0;
 const LINES_Y: f32 = SUMMARY_Y + 26.0;
 const LINE_H: f32 = 22.0;
+
+/// The season window's layout.
+pub const SEASON_WIDTH: f32 = 540.0;
+pub const SEASON_HEIGHT: f32 = SERVERS_Y + MAX_SERVERS as f32 * SERVER_H + 8.0;
+const SERVERS_Y: f32 = 70.0;
+const SERVER_H: f32 = 28.0;
+/// The "Show all" button, which graphs every server.
+const SHOW_ALL: (f32, f32, f32, f32) =
+    (SEASON_WIDTH - MARGIN - SCROLLBAR_W - 84.0, 12.0, 84.0, 26.0);
+/// A server's "Graph" button; its y counts from the top of the server's line.
+const GRAPH_BUTTON: (f32, f32, f32, f32) =
+    (SEASON_WIDTH - MARGIN - SCROLLBAR_W - 64.0, 3.0, 64.0, 22.0);
+
+/// The hero power window's layout.
+pub const RANKING_WIDTH: f32 = 440.0;
+pub const RANKING_HEIGHT: f32 = PLAYERS_Y + MAX_PLAYERS as f32 * PLAYER_H + 12.0;
+const PLAYERS_Y: f32 = 76.0;
+const PLAYER_H: f32 = 25.0;
+
+/// The graph window's layout.
+pub const GRAPH_WIDTH: f32 = 860.0;
+pub const GRAPH_HEIGHT: f32 = 520.0;
+const PLOT_X: f32 = MARGIN + 56.0;
+const PLOT_Y: f32 = 88.0;
+const PLOT_H: f32 = GRAPH_HEIGHT - PLOT_Y - 60.0;
+/// The list of servers beside the graph, when it compares them, and a line of it.
+const LIST_W: f32 = 236.0;
+const LIST_H: f32 = 32.0;
+
+/// The graph's line colours, on white. Neighbours stay apart for colour-blind eyes in this
+/// order. The first is the account's own server's; servers past the last are grey.
+const LINE_COLORS: [u32; 8] = [
+    BLUE, 0xF47230, 0x00B894, 0xF2A600, 0xEE7FAC, 0x008A17, 0x6A4CE2, 0xEC4647,
+];
 /// The filters: "Shiny only" beside the title, "Ready in 5m" beside the zoom line.
 const TOGGLE: (f32, f32, f32, f32) = (TASKS_WIDTH - MARGIN - 120.0, 12.0, 120.0, 30.0);
 const SOON_TOGGLE: (f32, f32, f32, f32) = (TASKS_WIDTH - MARGIN - 120.0, 45.0, 120.0, 22.0);
@@ -271,7 +308,56 @@ pub fn max_scroll(count: usize) -> usize {
     count.saturating_sub(MAX_LINES)
 }
 
-/// Room kept beside the task lines for the scrollbar.
+/// How far a list of `count` server lines can scroll.
+pub fn max_server_scroll(count: usize) -> usize {
+    count.saturating_sub(MAX_SERVERS)
+}
+
+/// Which of `count` server lines, scrolled `scroll` lines down, the 96-DPI point (x, y) is on,
+/// if any.
+pub fn server_line_at(x: f32, y: f32, count: usize, scroll: usize) -> Option<usize> {
+    let inside = (MARGIN..SEASON_WIDTH - MARGIN - SCROLLBAR_W).contains(&x) && y >= SERVERS_Y;
+    let shown = ((y - SERVERS_Y) / SERVER_H) as usize;
+    let line = scroll.min(max_server_scroll(count)) + shown;
+    (inside && shown < MAX_SERVERS && line < count).then_some(line)
+}
+
+/// Whether the 96-DPI point (x, y) is on the season window's "Show all" button.
+pub fn on_show_all(x: f32, y: f32) -> bool {
+    let (bx, by, bw, bh) = SHOW_ALL;
+    (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
+}
+
+/// Whether the 96-DPI x, on a server's line, is on its "Graph" button.
+pub fn on_graph_button(x: f32) -> bool {
+    (GRAPH_BUTTON.0..GRAPH_BUTTON.0 + GRAPH_BUTTON.2).contains(&x)
+}
+
+/// The graph's plot area, narrower when servers are listed beside it.
+fn plot(compare: bool) -> (f32, f32, f32, f32) {
+    let right = if compare { LIST_W + 24.0 } else { 8.0 };
+    (
+        PLOT_X,
+        PLOT_Y,
+        GRAPH_WIDTH - MARGIN - right - PLOT_X,
+        PLOT_H,
+    )
+}
+
+/// Which of `ranks` places the 96-DPI point (x, y) is nearest on the graph, if it is on it.
+pub fn graph_rank_at(x: f32, y: f32, compare: bool, ranks: usize) -> Option<usize> {
+    let (px, py, pw, ph) = plot(compare);
+    let inside = (px - 8.0..=px + pw + 8.0).contains(&x) && (py..=py + ph).contains(&y);
+    let along = ((x - px) / pw).clamp(0.0, 1.0);
+    (inside && ranks > 0).then(|| 1 + (along * (ranks - 1) as f32).round() as usize)
+}
+
+/// How far a list of `count` player lines can scroll.
+pub fn max_player_scroll(count: usize) -> usize {
+    count.saturating_sub(MAX_PLAYERS)
+}
+
+/// Room kept beside a list's lines for the scrollbar.
 const SCROLLBAR_W: f32 = 10.0;
 
 const DEBUG_LINK_W: f32 = 70.0;
@@ -493,6 +579,11 @@ impl Painter {
 
     /// `text` in `rect` (96-DPI x, y, w, h) with DrawText `flags`.
     fn text(&mut self, text: &str, rect: (f32, f32, f32, f32), font: Font, rgb: u32, flags: u32) {
+        // An empty string has no first character for its pointer to be at, and DrawText reads
+        // one there even when told the length is 0.
+        if text.is_empty() {
+            return;
+        }
         let handle = self.font(font);
         let (x, y, w, h) = rect;
         let mut r = RECT {
@@ -879,10 +970,16 @@ impl Painter {
             return;
         }
         let (x, height) = (TASKS_WIDTH - MARGIN - 4.0, MAX_LINES as f32 * LINE_H);
-        self.rounded((x, LINES_Y, 4.0, height), 2.0, Some(GREY_PALE), None);
-        let thumb = height * MAX_LINES as f32 / count as f32;
-        let top = LINES_Y + (height - thumb) * scroll as f32 / max_scroll(count) as f32;
-        self.rounded((x, top, 4.0, thumb), 2.0, Some(GREY), None);
+        self.scrollbar_in((x, LINES_Y, 4.0, height), MAX_LINES, count, scroll);
+    }
+
+    /// A scrollbar filling `rect`, for a list of `count` lines, more than the `shown` that fit.
+    fn scrollbar_in(&self, rect: (f32, f32, f32, f32), shown: usize, count: usize, scroll: usize) {
+        let (x, y, w, height) = rect;
+        self.rounded(rect, 2.0, Some(GREY_PALE), None);
+        let thumb = height * shown as f32 / count as f32;
+        let top = y + (height - thumb) * scroll as f32 / (count - shown) as f32;
+        self.rounded((x, top, w, thumb), 2.0, Some(GREY), None);
     }
 
     /// Joined lines through `points` (96-DPI), in an ARGB colour.
@@ -1033,6 +1130,313 @@ impl Painter {
         self.scrollbar(screen.lines.len(), scroll);
     }
 
+    /// The season window, onto a DC the size of its client area; the list starts `scroll` lines
+    /// down.
+    pub fn season(&mut self, screen: &SeasonScreen, scroll: usize) {
+        self.fill_rect(0.0, 0.0, SEASON_WIDTH, SEASON_HEIGHT, WHITE);
+        let w = SEASON_WIDTH - 2.0 * MARGIN;
+        self.text(
+            &screen.title,
+            (MARGIN, 10.0, w - SHOW_ALL.2 - 20.0, 30.0),
+            Font::Label,
+            TEXT,
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+        );
+        if screen.lines.is_empty() {
+            self.text(
+                "Open the season overview in the game to list the servers in your group.",
+                (MARGIN, 48.0, w, 60.0),
+                Font::Body,
+                TEXT_SOFT,
+                DT_WORDBREAK,
+            );
+            return;
+        }
+        let (number_x, king_x) = (MARGIN + 10.0, MARGIN + 90.0);
+        let right = SEASON_WIDTH - MARGIN - SCROLLBAR_W;
+        let power_x = GRAPH_BUTTON.0 - 116.0;
+        let loaded = screen.lines.iter().any(|l| l.power.is_some());
+        self.small_button(SHOW_ALL, "Show all", loaded);
+        for (heading, x) in [("Server", number_x), ("King", king_x)] {
+            self.text(
+                heading,
+                (x, SERVERS_Y - 26.0, 80.0, 24.0),
+                Font::Small,
+                TEXT_SOFT,
+                DT_SINGLELINE | DT_VCENTER,
+            );
+        }
+        self.text(
+            "Hero power",
+            (power_x, SERVERS_Y - 26.0, 100.0, 24.0),
+            Font::Small,
+            TEXT_SOFT,
+            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+        );
+        let count = screen.lines.len();
+        let scroll = scroll.min(max_server_scroll(count));
+        for (i, line) in screen
+            .lines
+            .iter()
+            .skip(scroll)
+            .take(MAX_SERVERS)
+            .enumerate()
+        {
+            let y = SERVERS_Y + i as f32 * SERVER_H;
+            self.fill_rect(MARGIN, y, right - MARGIN, 1.0, BORDER);
+            self.text(
+                &line.server.to_string(),
+                (number_x, y, 76.0, SERVER_H),
+                Font::Label,
+                if line.home { BLUE } else { TEXT },
+                DT_SINGLELINE | DT_VCENTER,
+            );
+            let (power, color) = match &line.power {
+                Some(power) => (power.as_str(), TEXT),
+                None => ("Not loaded", TEXT_SOFT),
+            };
+            self.text(
+                power,
+                (power_x, y, 100.0, SERVER_H),
+                Font::Body,
+                color,
+                DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+            );
+            let (king, color) = match &line.king {
+                Some(king) => (king.as_str(), TEXT),
+                None => ("No king", TEXT_SOFT),
+            };
+            self.text(
+                king,
+                (king_x, y, power_x - 10.0 - king_x, SERVER_H),
+                Font::Body,
+                color,
+                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+            );
+            let (gx, gy, gw, gh) = GRAPH_BUTTON;
+            self.small_button((gx, y + gy, gw, gh), "Graph", line.power.is_some());
+        }
+        if count > MAX_SERVERS {
+            let height = MAX_SERVERS as f32 * SERVER_H;
+            let bar = (SEASON_WIDTH - MARGIN - 4.0, SERVERS_Y, 4.0, height);
+            self.scrollbar_in(bar, MAX_SERVERS, count, scroll);
+        }
+    }
+
+    /// The hero power window, onto a DC the size of its client area; the list starts `scroll`
+    /// lines down.
+    pub fn ranking(&mut self, screen: &RankingScreen, scroll: usize) {
+        self.fill_rect(0.0, 0.0, RANKING_WIDTH, RANKING_HEIGHT, WHITE);
+        let w = RANKING_WIDTH - 2.0 * MARGIN;
+        self.text(
+            &screen.title,
+            (MARGIN, 12.0, w, 30.0),
+            Font::Label,
+            TEXT,
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+        );
+        self.text(
+            &screen.summary,
+            (MARGIN, 42.0, w, 24.0),
+            Font::Body,
+            TEXT_SOFT,
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+        );
+        let count = screen.lines.len();
+        let scroll = scroll.min(max_player_scroll(count));
+        let right = RANKING_WIDTH - MARGIN - SCROLLBAR_W;
+        let power_x = right - 80.0;
+        let left = DT_SINGLELINE | DT_VCENTER;
+        let shown = screen.lines.iter().skip(scroll).take(MAX_PLAYERS);
+        for (i, line) in shown.enumerate() {
+            let y = PLAYERS_Y + i as f32 * PLAYER_H;
+            self.fill_rect(MARGIN, y, right - MARGIN, 1.0, BORDER);
+            let rank = line.rank.to_string();
+            let name_x = MARGIN + 112.0;
+            // The tag has its own column, so names written right to left don't move it.
+            for (text, x, width, font, color, flags) in [
+                (
+                    rank.as_str(),
+                    MARGIN,
+                    34.0,
+                    Font::Body,
+                    TEXT_SOFT,
+                    left | DT_RIGHT,
+                ),
+                (
+                    &line.alliance,
+                    MARGIN + 50.0,
+                    58.0,
+                    Font::Body,
+                    TEXT_SOFT,
+                    left,
+                ),
+                (
+                    &line.name,
+                    name_x,
+                    power_x - name_x,
+                    Font::Body,
+                    TEXT,
+                    left | DT_END_ELLIPSIS,
+                ),
+                (
+                    &line.power,
+                    power_x,
+                    72.0,
+                    Font::Button,
+                    TEXT,
+                    left | DT_RIGHT,
+                ),
+            ] {
+                self.text(text, (x, y, width, PLAYER_H), font, color, flags);
+            }
+        }
+        if count > MAX_PLAYERS {
+            let height = MAX_PLAYERS as f32 * PLAYER_H;
+            let bar = (RANKING_WIDTH - MARGIN - 4.0, PLAYERS_Y, 4.0, height);
+            self.scrollbar_in(bar, MAX_PLAYERS, count, scroll);
+        }
+    }
+
+    /// A small outlined button in `rect`, greyed while it can't be pressed.
+    fn small_button(&mut self, rect: (f32, f32, f32, f32), label: &str, enabled: bool) {
+        let (line, ink) = if enabled {
+            (BLUE, BLUE)
+        } else {
+            (BORDER, GREY)
+        };
+        self.rounded(rect, 5.0, None, Some(line));
+        self.text(
+            label,
+            rect,
+            Font::Button,
+            ink,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+    }
+
+    /// The graph window, onto a DC the size of its client area: rank across, hero power up.
+    /// `hover` is the rank pointed at.
+    pub fn graph(&mut self, screen: &GraphScreen, hover: Option<usize>) {
+        self.fill_rect(0.0, 0.0, GRAPH_WIDTH, GRAPH_HEIGHT, WHITE);
+        let ranks = screen.ranks();
+        let hover = hover.filter(|r| (1..=ranks).contains(r));
+        let w = GRAPH_WIDTH - 2.0 * MARGIN;
+        let caption = match hover {
+            Some(rank) => screen.caption_at(rank),
+            None => screen.caption.clone(),
+        };
+        for (text, y, font, color) in [
+            (&screen.title, 12.0, Font::Label, TEXT),
+            (&caption, 42.0, Font::Body, TEXT_SOFT),
+        ] {
+            let flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
+            self.text(text, (MARGIN, y, w, 28.0), font, color, flags);
+        }
+        let Some(axis) = screen.axis() else {
+            return;
+        };
+
+        // The axes: a faint line and a label at each round power, and the ranks below.
+        let (px, py, pw, ph) = plot(screen.compare);
+        let x_of = |rank: usize| px + (rank - 1) as f32 / (ranks - 1).max(1) as f32 * pw;
+        let y_of = |power: f64| {
+            let up = (power - axis.bottom) / (axis.top - axis.bottom);
+            py + ph - up as f32 * ph
+        };
+        for i in 0..=((axis.top - axis.bottom) / axis.step).round() as usize {
+            let power = axis.bottom + i as f64 * axis.step;
+            let y = y_of(power);
+            self.fill_rect(px, y, pw, 1.0, if i == 0 { GREY } else { BORDER });
+            self.text(
+                &format!("{:.0}M", power / 1e6),
+                (0.0, y - 12.0, px - 8.0, 24.0),
+                Font::Small,
+                TEXT_SOFT,
+                DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+            );
+        }
+        let every = if ranks > 60 { 50 } else { 10 };
+        let marks = std::iter::once(1).chain((every..=ranks).step_by(every));
+        for rank in marks {
+            self.text(
+                &rank.to_string(),
+                (x_of(rank) - 24.0, py + ph + 4.0, 48.0, 22.0),
+                Font::Small,
+                TEXT_SOFT,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+        }
+        self.text(
+            "Rank",
+            (px, py + ph + 26.0, pw, 24.0),
+            Font::Small,
+            TEXT_SOFT,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+
+        // The lines, the strongest server's on top, then the rank pointed at.
+        let color = |l: &GraphLine| LINE_COLORS.get(l.color).copied().unwrap_or(GREY);
+        for line in screen.lines.iter().rev() {
+            let points: Vec<(f32, f32)> = line
+                .points
+                .iter()
+                .map(|p| (x_of(p.rank), y_of(p.power as f64)))
+                .collect();
+            self.polyline(&points, argb(color(line)), 2.0);
+        }
+        if let Some(rank) = hover {
+            self.fill_rect(x_of(rank), py, 1.0, ph, GREY);
+            for line in screen.lines.iter().rev() {
+                if let Some(p) = line.at(rank) {
+                    let (x, y) = (x_of(rank), y_of(p.power as f64));
+                    let ring = Some((argb(WHITE), 2.0));
+                    self.circle(x, y, 5.0, Some(argb(color(line))), ring);
+                }
+            }
+        }
+        if screen.compare {
+            self.graph_list(screen, hover, color);
+        }
+    }
+
+    /// The servers beside the graph, strongest first: the colour of each one's line, its
+    /// number, its hero power together, and at the rank pointed at.
+    fn graph_list(
+        &mut self,
+        screen: &GraphScreen,
+        hover: Option<usize>,
+        color: impl Fn(&GraphLine) -> u32,
+    ) {
+        let x = GRAPH_WIDTH - MARGIN - LIST_W;
+        let (total_x, at_x) = (x + 84.0, x + 156.0);
+        let right = DT_SINGLELINE | DT_VCENTER | DT_RIGHT;
+        let heading = hover.map(|r| format!("Rank {r}")).unwrap_or_default();
+        for (text, x, width) in [("Total", total_x, 66.0), (&heading, at_x, 80.0)] {
+            let rect = (x, PLOT_Y - 8.0, width, 24.0);
+            self.text(text, rect, Font::Small, TEXT_SOFT, right);
+        }
+        let fit = ((PLOT_H - 20.0) / LIST_H) as usize;
+        for (i, line) in screen.lines.iter().take(fit).enumerate() {
+            let y = PLOT_Y + 20.0 + i as f32 * LIST_H;
+            self.fill_rect(x, y, LIST_W, 1.0, BORDER);
+            self.fill_rect(x + 4.0, y + LIST_H / 2.0 - 1.0, 16.0, 3.0, color(line));
+            self.text(
+                &line.server.to_string(),
+                (x + 28.0, y, 56.0, LIST_H),
+                Font::Label,
+                if line.home { BLUE } else { TEXT },
+                DT_SINGLELINE | DT_VCENTER,
+            );
+            let rect = (total_x, y, 66.0, LIST_H);
+            self.text(&line.total, rect, Font::Body, TEXT, right);
+            if let Some(p) = hover.and_then(|r| line.at(r)) {
+                let rect = (at_x, y, 80.0, LIST_H);
+                self.text(&power_text(p.power), rect, Font::Button, TEXT, right);
+            }
+        }
+    }
+
     /// The whole window, onto a DC the size of the client area.
     pub fn screen(&mut self, screen: &Screen) {
         self.fill_rect(0.0, 0.0, WIDTH, HEIGHT, WHITE);
@@ -1085,9 +1489,11 @@ impl Painter {
         // The rows, in a bordered card.
         let (cx, cw) = (MARGIN, WIDTH - 2.0 * MARGIN);
         self.rounded((cx, CARD_Y, cw, ROWS * ROW_H), 8.0, None, Some(BORDER));
-        let rows = std::iter::once(&screen.sign_in)
-            .chain(&screen.rows)
-            .chain([&screen.tasks, &screen.trucks]);
+        let rows = std::iter::once(&screen.sign_in).chain(&screen.rows).chain([
+            &screen.tasks,
+            &screen.trucks,
+            &screen.season,
+        ]);
         for (i, row) in rows.enumerate() {
             let y = CARD_Y + i as f32 * ROW_H;
             if i > 0 {
@@ -1312,6 +1718,39 @@ mod tests {
         assert!(on_slider(sx - 2.0, sy + 1.0) && on_slider(sx + sw + 2.0, sy + 1.0));
         assert!(!on_slider(sx + sw / 2.0, sy - 1.0));
         assert!(!on_slider(MARGIN, sy + 1.0));
+    }
+
+    #[test]
+    fn the_season_window_finds_its_servers() {
+        let x = SEASON_WIDTH / 2.0;
+        assert_eq!(server_line_at(x, SERVERS_Y, 8, 0), Some(0));
+        assert_eq!(server_line_at(x, SERVERS_Y + 7.5 * SERVER_H, 8, 0), Some(7));
+        assert_eq!(server_line_at(x, SERVERS_Y + 8.0 * SERVER_H, 9, 0), None);
+        assert_eq!(server_line_at(x, SERVERS_Y - 1.0, 8, 0), None);
+        assert_eq!(server_line_at(x, SERVERS_Y + SERVER_H, 1, 0), None);
+        // Scrolled past the end of 9: the last 8 are in view.
+        assert_eq!(server_line_at(x, SERVERS_Y, 9, 5), Some(1));
+        assert_eq!(server_line_at(MARGIN - 1.0, SERVERS_Y, 8, 0), None);
+        // The buttons on the right; "Graph" is on the server's line.
+        let (gx, sx) = (GRAPH_BUTTON.0 + 1.0, SHOW_ALL.0 + 1.0);
+        assert!(on_graph_button(gx) && !on_graph_button(x));
+        assert_eq!(server_line_at(gx, SERVERS_Y, 8, 0), Some(0));
+        assert!(on_show_all(sx, SHOW_ALL.1 + 1.0));
+        assert!(!on_show_all(sx, SERVERS_Y) && !on_show_all(x, SHOW_ALL.1 + 1.0));
+    }
+
+    #[test]
+    fn the_graph_finds_the_rank_pointed_at() {
+        let (px, py, pw, _) = plot(true);
+        let at = |x| graph_rank_at(x, py + 1.0, true, 200);
+        assert_eq!((at(px), at(px + pw)), (Some(1), Some(200)));
+        // A little past either end still counts.
+        assert_eq!((at(px - 5.0), at(px + pw + 5.0)), (Some(1), Some(200)));
+        assert_eq!(at(px + pw * 99.0 / 199.0), Some(100));
+        assert_eq!((at(px - 20.0), at(px + pw + 20.0)), (None, None));
+        assert_eq!(graph_rank_at(px, py - 1.0, true, 200), None);
+        assert_eq!(graph_rank_at(px, py + 1.0, true, 0), None);
+        assert_eq!(graph_rank_at(px, py + 1.0, true, 1), Some(1));
     }
 
     #[test]

@@ -48,6 +48,8 @@ install.
 | Hero power, Desert Storm time slots and teams | the **Desert Storm participants** panel |
 | Canyon Storm time slots, team requests and teams | the **Canyon Storm participants** panel |
 | VS scores | the **VS duel** panel, and each **day tab** you want |
+| The servers in your season group | the **season overview** |
+| A server's top 200 by hero power | that server's **hero power ranking** |
 | Desert Storm and Canyon Storm results | nothing: the tool reads them from the game's mail (see below) |
 
 When everything is loaded, the headline says **All in sync**.
@@ -68,6 +70,7 @@ Only one copy of the tool runs at a time.
 | Storm results | Desert Storm and Canyon Storm results. **In sync** once the mail has been read. **Open the member list** while battles were found but the alliance isn't known yet. Red: why the mail couldn't be read; after an earlier good read, **Stale · mail: …**: the earlier results are kept, but may be out of date. |
 | Secret tasks | The server last viewed on the world map, whether it is shiny today, tomorrow or in 2 days (once you have entered its map), and how many shiny secret tasks can be looted there or are still in progress. Amber: a shiny day with no shiny task found yet, or your own server, which you shouldn't loot. Click the row to open the map: see [Secret tasks](#secret-tasks). It doesn't count towards the headline. |
 | Trucks | The server last viewed on the world map, and how many reindeer and UR trucks have been seen there that can still be raided, leaving out your alliance's. Click the row to open the map: see [Trucks](#trucks). It doesn't count towards the headline. |
+| Season | How many servers are in your season group, once the game has loaded the season overview, and how many of their hero power rankings have been seen (**8 servers · 3 ranked**), with a green tick once all have; until then, **Open the season overview**. In the two weeks before a season it also says how long until it starts (**3 of 8 ranked · starts in 13d 22h**). Click the row to list them: see [Season](#season). It doesn't count towards the headline. |
 | VS scores | One tile per day, Monday to Saturday. Green tick: loaded. Dots: today, still in progress. Amber: over, but not loaded; open that day's tab. Empty ring: later this week. |
 | Footer | The version, or an update (see [Updates](#updates)), and the **Debug log** link. |
 
@@ -168,6 +171,37 @@ a part of the world map, when a truck reaches a city or sets off from one, and w
   sets off from one.
 - Trucks are kept in memory only, until the tool closes: their kind, defending power, raids
   taken, alliance id, route and times. Who owns or raided them is not kept.
+
+### Season
+
+Clicking the **Season** row lists the servers in your season group, once you have opened the
+season overview in the game: each server's number, its king, and the hero power of its top 200
+players together, or **Not loaded** until its ranking has been seen. The servers are in order of
+number until their rankings load; those loaded come first, highest hero power at the top. Your
+own server's number is blue.
+
+In the two weeks before a season, the title counts down to its start. The tool works the start out
+from the pre-season tasks, which the game sends at login: start the tool before the game to be sure
+of seeing it.
+
+Click a server to open its **hero power ranking**: each player's place, alliance tag, name and
+Total Hero Power, with when the ranking was seen. Open that server's hero power ranking in the
+game to load it; all 200 players come at once. Scroll the list with the mouse wheel.
+
+**Graph**, beside a server, plots its ranking: rank across and hero power up. Point at the graph to
+see who holds a rank. **Show all** plots every server loaded so far on one graph, with the servers
+listed beside it from the highest total down; point at the graph to compare them at a rank. The
+hero power axis doesn't start at zero, so that the lines are easier to tell apart. Your own server
+is always the blue line, and each server keeps its colour.
+
+- The list of servers is replaced each time the game loads the overview, and forgotten when you
+  switch account. Each server keeps its newest ranking.
+- The game's other rankings, such as total power, are ignored.
+- Everything here is kept in memory only, until the tool closes, and isn't synced to LastWarHQ.
+- The season window is pinned under the main window and moves, minimises and comes forward with
+  it. If the screen has no room for it there, it moves up over the bottom of the main window. If
+  you move it by hand, it stays put until the main window next moves.
+- The graph opens in the middle of the screen, and stays where you put it.
 
 ### Signing in to LastWarHQ
 
@@ -493,9 +527,9 @@ that can create releases. The workflow uses only GitHub's own actions (`checkout
 | `src/app` | Start-up, capture loop, mail reads; shared state; the data payload; the debug log |
 | `src/capture` | Adapter list, Npcap capture, TCP reassembly, locking on to the game connection |
 | `src/protocol` | SmartFox framing, decompression and SFSObject decoding; protobuf reading |
-| `src/game` | The player view, account, player records, Desert Storm battles and VS week rules; secret tasks |
+| `src/game` | The player view, account, player records, Desert Storm battles and VS week rules; secret tasks, trucks, the season group and hero power rankings |
 | `src/mail` | The read-only SQLite reader and Desert Storm result mails |
-| `src/ui` | The Win32 window, what it shows, and drawing it; the debug log and secret tasks windows |
+| `src/ui` | The Win32 window, what it shows, and drawing it; the debug log, secret tasks, trucks, season, hero power and graph windows |
 | `src/update` | Checking GitHub for releases; downloading, checking and swapping in the new exe |
 | `src/auth` | Signing in to LastWarHQ: browser sign-in, the scanner API, the stored token |
 | `src/net` | HTTPS through WinHTTP |
@@ -816,6 +850,45 @@ the server's number and when it opened, in milliseconds. Shiny tasks come out on
 day of a server's life, starting with the day it opened: its days 1, 4, 7 and so on, counted in
 server time (UTC−2). This is the rule the server list at cpt-hedge.com uses, and the shiny
 tasks seen so far fit it: they came out on one day and stayed until the reset three days later.
+
+### Season overview
+
+**`get.cross.server.king.info`** arrives when the season overview opens, and lists the servers in
+the season group:
+
+| Key | Contents |
+|---|---|
+| `serverInfo` | one entry per server, keyed by its number: `createTime`, `cfgId` |
+| `serverKing` | one entry per server, keyed the same: its king's `uid`, `name`, `allianceName`, `allianceAbbr`, `power`, `beKingTime` and `occupyServerId`, and sometimes `fakeKingInfo`, another server's player with the same fields |
+
+The tool keeps only the server numbers and each king's name and alliance tag. In the overviews
+seen, all of one group, a king with `fakeKingInfo` has that player's server as
+`occupyServerId`, and one without it has 0.
+
+### Pre-season
+
+**`view.season.pre.task`** came with the login messages, on the first day of a pre-season.
+`seasonPreTaskArr` lists its tasks, one per day for 7 days: `taskId` (50001 to 50007), `dayTime`
+(when the task's day starts, in milliseconds: 02:00 UTC), `state`, `num` and `reward`.
+
+It doesn't give the start of the season. The tool takes it as 14 days after the first `dayTime`.
+That is when the game's own countdown ended in the one pre-season seen, so another season's could
+differ.
+
+### Rankings
+
+**`rank.get`** is the reply when a ranking opens. It brings one server's ranking, whole:
+
+| Key | Contents |
+|---|---|
+| `type` | which ranking: 13 is hero power |
+| `serverId` | the server ranked |
+| `serverRanking` | the players, highest first (200 in the one seen): `uid`, `name`, `heroPower`, `srcServer`, `country`, and `allianceId`, `alliancename` and `abbr` unless the player is in no alliance; some have `level` and `lastOnlineTime` |
+| `selfRanking` | -1 in the one seen, whose player wasn't in the list |
+| `global` | 0 in the one seen |
+
+The tool keeps each player's place, name, alliance tag and hero power. A king's `power` in the
+season overview is not hero power: one player's was 314M there and 232M in the ranking.
 
 ### Other findings
 

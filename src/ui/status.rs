@@ -6,10 +6,13 @@ use std::time::Duration;
 use crate::app::state::{AuthStatus, AuthStep, Install, State, SyncStatus, UpdateStatus};
 use crate::capture::pipeline::HEARTBEAT_TIMEOUT;
 use crate::game::account::Account;
+use crate::game::rankings::Rankings;
+use crate::game::season::Season;
 use crate::game::tasks::{Rarity, ShinyDay, Task, World};
 use crate::game::trucks::{Kind, Trucks};
 use crate::game::week::{ds_signups_open, vs_day, vs_ranking_shown};
 use crate::sync::{self, Hold};
+use crate::ui::season::{left_text, servers_text};
 use crate::ui::tasks::shiny_text;
 use crate::update::Version;
 
@@ -50,6 +53,9 @@ pub struct Screen {
     /// The UR and reindeer trucks seen on the world map, below the secret tasks; clicking it
     /// opens their map. It doesn't count towards the headline either.
     pub trucks: Row,
+    /// The servers in the season group, below the trucks; clicking it lists them. It doesn't
+    /// count towards the headline either.
+    pub season: Row,
     /// What to do about missing VS days, if any are missing.
     pub vs_hint: Option<String>,
     /// Monday to Saturday.
@@ -219,6 +225,7 @@ pub fn screen(state: &State, now: Duration) -> Screen {
             state.world.last_look().map(|l| l.server),
             view.alliance_id(),
         ),
+        season: season_row(&state.season, &state.rankings, game_now),
         vs_hint,
         vs_days,
         footer: footer(&state.update, Version::current()),
@@ -300,6 +307,43 @@ fn trucks_row(trucks: &Trucks, server: Option<u32>, ours: Option<&str>) -> Row {
     };
     Row {
         label: "Trucks",
+        mark,
+        text,
+    }
+}
+
+/// The season row: how many servers the season overview listed and how many of their hero power
+/// rankings have been seen, or what to open to see them, and in a pre-season, how long until the
+/// season starts. Green once every ranking has been seen.
+fn season_row(season: &Season, rankings: &Rankings, now: Duration) -> Row {
+    let servers = season.servers();
+    let ranked = servers
+        .iter()
+        .filter(|s| rankings.server(s.number).is_some())
+        .count();
+    let (mark, text) = match (servers.len(), ranked) {
+        (0, _) => (Mark::Off, "Open the season overview".to_string()),
+        (n, 0) => (Mark::Pending, servers_text(n)),
+        (n, ranked) => (
+            if ranked == n {
+                Mark::Done
+            } else {
+                Mark::Pending
+            },
+            format!("{} · {ranked} ranked", servers_text(n)),
+        ),
+    };
+    // The countdown leaves less room for the rest.
+    let text = match season.starts_in(now).map(left_text) {
+        None => text,
+        Some(left) => match (servers.len(), ranked) {
+            (0, _) => format!("Starts in {left} · open the overview"),
+            (n, 0) => format!("{} · starts in {left}", servers_text(n)),
+            (n, ranked) => format!("{ranked} of {n} ranked · starts in {left}"),
+        },
+    };
+    Row {
+        label: "Season",
         mark,
         text,
     }
@@ -958,6 +1002,62 @@ mod tests {
             (row.mark, row.text.as_str()),
             (Mark::Action, "Server 901 · your server, don't loot")
         );
+    }
+
+    #[test]
+    fn the_season_row_counts_the_servers() {
+        use crate::game::rankings::{RANKING, tests::ranking};
+        use crate::game::season::{OVERVIEW, tests::overview};
+        let mut season = Season::default();
+        let mut rankings = Rankings::default();
+        let row = season_row(&season, &rankings, Duration::ZERO);
+        assert_eq!(
+            (row.mark, row.text.as_str()),
+            (Mark::Off, "Open the season overview")
+        );
+        season.apply(OVERVIEW, &overview(&[("901", None), ("902", None)]));
+        let row = season_row(&season, &rankings, Duration::ZERO);
+        assert_eq!((row.mark, row.text.as_str()), (Mark::Pending, "2 servers"));
+        // A ranking of a server outside the group doesn't count.
+        for (server, mark, text) in [
+            (903, Mark::Pending, "2 servers"),
+            (901, Mark::Pending, "2 servers · 1 ranked"),
+            (902, Mark::Done, "2 servers · 2 ranked"),
+        ] {
+            let list = ranking(server, &[("A", None, 1)]);
+            rankings.apply(RANKING, &list, Duration::ZERO);
+            let row = season_row(&season, &rankings, Duration::ZERO);
+            assert_eq!((row.mark, row.text.as_str()), (mark, text));
+        }
+    }
+
+    #[test]
+    fn the_season_row_counts_down_in_the_pre_season() {
+        use crate::game::rankings::{RANKING, tests::ranking};
+        use crate::game::season::{OVERVIEW, PRE_TASKS, tests};
+        // Monday 2026-12-28 02:00 UTC, two weeks before the season.
+        const FIRST: u64 = 1_798_423_200;
+        let now = Duration::from_secs(FIRST + 3600);
+        let (mut season, mut rankings) = (Season::default(), Rankings::default());
+        season.apply(PRE_TASKS, &tests::pre_tasks(&[FIRST]));
+        let text = |s: &Season, r: &Rankings, now| season_row(s, r, now).text;
+        assert_eq!(
+            text(&season, &rankings, now),
+            "Starts in 13d 23h · open the overview"
+        );
+        season.apply(OVERVIEW, &tests::overview(&[("901", None), ("902", None)]));
+        assert_eq!(
+            text(&season, &rankings, now),
+            "2 servers · starts in 13d 23h"
+        );
+        let list = ranking(901, &[("A", None, 1)]);
+        rankings.apply(RANKING, &list, Duration::ZERO);
+        assert_eq!(
+            text(&season, &rankings, now),
+            "1 of 2 ranked · starts in 13d 23h"
+        );
+        let started = Duration::from_secs(FIRST + 14 * 86_400);
+        assert_eq!(text(&season, &rankings, started), "2 servers · 1 ranked");
     }
 
     #[test]
